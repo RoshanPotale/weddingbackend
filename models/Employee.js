@@ -30,6 +30,21 @@ const employeeSchema = new mongoose.Schema({
     ref: 'Manager',
     required: true,
   },
+  status: {
+    type: String,
+    enum: ['active', 'inactive'],
+    default: 'active',
+  },
+  lastLogin: Date,
+  createdByAdmin: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Admin',
+  },
+  targetVendors: {
+    type: Number,
+    default: 0,
+    min: 0,
+  },
 }, { timestamps: true });
 
 module.exports = mongoose.model('Employee', employeeSchema);

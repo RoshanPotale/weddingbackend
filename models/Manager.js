@@ -30,6 +30,16 @@ const managerSchema = new mongoose.Schema({
     ref: 'Admin',
     required: true,
   },
+  status: {
+    type: String,
+    enum: ['active', 'inactive'],
+    default: 'active',
+  },
+  lastLogin: Date,
+  permissions: {
+    type: [String],
+    default: [],
+  },
 }, { timestamps: true });
 
 module.exports = mongoose.model('Manager', managerSchema);

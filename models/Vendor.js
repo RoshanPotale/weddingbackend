@@ -129,20 +129,20 @@ const vendorSchema = new mongoose.Schema(
       type: String,
     },
     services: [
-          {
-            name: {
-              type: String,
-            },
-            price: {
-              type: Number,
-              required: false,
-            },
-            description: {
-              type: String,
-              default: "",
-            },
-          },
-        ],
+      {
+        name: {
+          type: String,
+        },
+        price: {
+          type: Number,
+          required: false,
+        },
+        description: {
+          type: String,
+          default: "",
+        },
+      },
+    ],
 
     faqs: [
       {
@@ -191,9 +191,36 @@ const vendorSchema = new mongoose.Schema(
     // Status
     status: {
       type: String,
-      enum: ["pending", "approved", "rejected"],
+      enum: ["pending", "approved", "rejected", "suspended"],
       default: "pending",
     },
+    rejectionReason: String,
+    suspensionReason: String,
+    statusHistory: [
+      {
+        status: String,
+        reason: String,
+        changedBy: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "Admin",
+        },
+        changedAt: {
+          type: Date,
+          default: Date.now,
+        },
+      },
+    ],
+    verificationStatus: {
+      type: String,
+      enum: ["pending", "verified", "rejected"],
+      default: "pending",
+    },
+    verificationReason: String,
+    verifiedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Admin",
+    },
+    verifiedAt: Date,
     approvedByAdmin: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Admin",
@@ -213,6 +240,35 @@ const vendorSchema = new mongoose.Schema(
       enum: ["inactive", "active", "expired"],
       default: "inactive",
     },
+    subscriptionAmount: {
+      type: Number,
+      default: 0,
+    },
+    subscriptionHistory: [
+      {
+        plan: String,
+        amount: Number,
+        startDate: Date,
+        endDate: Date,
+        status: String,
+        paymentStatus: {
+          type: String,
+          enum: ["pending", "paid", "failed", "refunded", "complimentary"],
+          default: "pending",
+        },
+        remarks: String,
+        transactionReference: String,
+        paymentMethod: String,
+        createdBy: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "Admin",
+        },
+        createdAt: {
+          type: Date,
+          default: Date.now,
+        },
+      },
+    ],
     // Vendor Visibility
     isFeatured: {
       type: Boolean,
@@ -308,8 +364,6 @@ const vendorSchema = new mongoose.Schema(
     categorySpecificFields: {
       type: mongoose.Schema.Types.Mixed, // For dynamic fields like photographer services, makeup prices, etc.
     },
-
-    
 
     // Booking Details
     bookings: [
@@ -453,7 +507,7 @@ const vendorSchema = new mongoose.Schema(
         ],
       },
     },
-    
+
     role: {
       type: String,
       default: "vendor",

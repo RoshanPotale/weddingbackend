@@ -22,5 +22,14 @@ router.patch('/vendors/:vendorId/featuredvendors', adminController.updateFeature
 router.put('/vendor-approve/:vendorId', adminController.approveVendor);
 router.put('/vendor-reject/:vendorId', adminController.rejectVendor);
 router.put('/vendor-subscription/:vendorId', adminController.updateVendorSubscription);
+router.put('/vendors/:vendorId/suspend', adminController.suspendVendor);
+router.put('/vendors/:vendorId/reactivate', adminController.reactivateVendor);
+router.put('/vendors/:vendorId/verification', adminController.verifyVendor);
+router.get('/vendors/:vendorId', adminController.getVendorById);
+router.put('/users/:userId/status', adminController.updateUserStatus);
+router.put('/managers/:managerId', adminController.updateManager);
+router.put('/managers/:managerId/reset-password', adminController.resetManagerPassword);
+router.put('/employees/:employeeId', adminController.updateEmployee);
+router.put('/employees/:employeeId/reset-password', adminController.resetEmployeePassword);
 
 module.exports = router;

@@ -15,5 +15,10 @@ router.post('/create-vendor', upload.fields([
   { name: 'panDocument', maxCount: 1 },
   { name: 'gstDocument', maxCount: 1 },
 ]), employeeController.createVendor);
+router.get('/dashboard', employeeController.getDashboard);
+router.get('/profile', employeeController.getProfile);
+router.put('/profile', upload.single('profileImage'), employeeController.updateProfile);
+router.get('/vendors', employeeController.getVendors);
+router.get('/performance', employeeController.getPerformance);
 
 module.exports = router;

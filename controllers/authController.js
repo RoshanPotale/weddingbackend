@@ -88,9 +88,16 @@ const login = async (Model, req, res) => {
     if (!user) {
       return res.status(400).json({ message: 'Invalid credentials' });
     }
+    if (user.status && user.status !== 'active') {
+      return res.status(403).json({ message: 'Account is inactive or blocked' });
+    }
     const isMatch = await bcrypt.compare(password, user.password);
     if (!isMatch) {
       return res.status(400).json({ message: 'Invalid credentials' });
+    }
+    if (typeof user.lastLogin !== 'undefined') {
+      user.lastLogin = new Date();
+      await user.save();
     }
     const token = generateToken(user);
     const safeUser = user.toObject();
