@@ -21,5 +21,7 @@ router.post('/manager-login', authController.managerLogin);
 router.post('/employee-login', authController.employeeLogin);
 router.post('/vendor-login', authController.vendorLogin);
 router.post('/user-login', authController.userLogin);
+router.post('/request-login-otp', authController.requestLoginOtp);
+router.post('/verify-login-otp', authController.verifyLoginOtp);
 
 module.exports = router;

@@ -17,30 +17,30 @@ const userSchema = new mongoose.Schema(
     },
     addressLine: {
       type: String,
-      required: true,
+      required: false,
     },
     landmark: {
       type: String,
     },
     village: {
       type: String,
-      required: true,
+      required: false,
     },
     city: {
       type: String,
-      required: true,
+      required: false,
     },
     district: {
       type: String,
-      required: true,
+      required: false,
     },
     state: {
       type: String,
-      required: true,
+      required: false,
     },
     country: {
       type: String,
-      required: true,
+      required: false,
     },
     pincode: {
       type: String,

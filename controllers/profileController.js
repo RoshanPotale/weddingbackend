@@ -98,14 +98,24 @@ const getProfileFields = (role, body, files) => {
       {
         const {
           address,
-          state,
           dateOfBirth,
           maritalStatus,
           gender,
           occupation,
         } = body;
         if (address !== undefined) commonFields.address = address;
-        if (state !== undefined) commonFields.state = state;
+        [
+          'addressLine',
+          'landmark',
+          'village',
+          'city',
+          'district',
+          'state',
+          'country',
+          'pincode',
+        ].forEach((field) => {
+          if (body[field] !== undefined) commonFields[field] = String(body[field]).trim();
+        });
         if (dateOfBirth !== undefined) {
           commonFields.dateOfBirth = dateOfBirth ? new Date(dateOfBirth) : null;
         }
@@ -136,6 +146,11 @@ exports.updateProfile = async (req, res) => {
     if (!user) {
       console.log('❌ User not found:', req.user.id);
       return res.status(404).json({ message: 'User not found' });
+    }
+
+    if (req.user.role === 'user' && req.body.pincode !== undefined
+      && !/^[1-9][0-9]{5}$/.test(String(req.body.pincode).trim())) {
+      return res.status(400).json({ message: 'Enter a valid six-digit PIN code.' });
     }
 
     console.log('👤 Found user:', { id: user._id, name: user.name, role: req.user.role });

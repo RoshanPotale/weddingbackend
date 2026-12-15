@@ -117,7 +117,9 @@ const resolvePincode = async (pincode) => {
 
     const location = {
       pincode,
-      city: typeof firstOffice.Block === 'string' ? firstOffice.Block.trim() : '',
+      city: typeof firstOffice.Block === 'string' && firstOffice.Block.trim()
+        ? firstOffice.Block.trim()
+        : firstOffice.District.trim(),
       district: firstOffice.District.trim(),
       state: firstOffice.State.trim(),
       country: firstOffice.Country.trim(),

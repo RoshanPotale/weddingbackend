@@ -1,5 +1,6 @@
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const crypto = require('crypto');
 const cloudinary = require('../config/cloudinary');
 const Admin = require('../models/Admin');
 const Manager = require('../models/Manager');
@@ -8,6 +9,9 @@ const Vendor = require('../models/Vendor');
 const User = require('../models/User');
 const Category = require('../models/Category');
 const { resolvePincode } = require('./locationController');
+const demoLoginOtps = new Map();
+const DEMO_LOGIN_OTP = '123456';
+const LOGIN_OTP_TTL_MS = 5 * 60 * 1000;
 
 const normalizeRegistrationAddress = (body) => {
   const requiredFields = ['addressLine', 'village', 'city', 'district', 'state', 'country', 'pincode'];
@@ -46,6 +50,33 @@ const validateRegistrationAddress = async (body) => {
       return { error: 'Select a village or post office returned for this PIN code', status: 400 };
     }
     return normalizedAddress;
+  } catch (error) {
+    return {
+      error: error.message || 'Unable to verify this PIN code right now.',
+      status: error.status || 502,
+    };
+  }
+};
+
+const resolveUserRegistrationLocation = async (pincode) => {
+  if (typeof pincode !== 'string' || !/^[1-9][0-9]{5}$/.test(pincode)) {
+    return { error: 'A valid six-digit PIN code is required', status: 400 };
+  }
+
+  try {
+    const location = await resolvePincode(pincode);
+    return {
+      address: {
+        addressLine: '',
+        landmark: '',
+        village: '',
+        city: location.city || location.district,
+        district: location.district,
+        state: location.state,
+        country: location.country,
+        pincode: location.pincode,
+      },
+    };
   } catch (error) {
     return {
       error: error.message || 'Unable to verify this PIN code right now.',
@@ -153,28 +184,40 @@ exports.userRegister = async (req, res) => {
     occupation,
   } = req.body;
   try {
-    const validatedAddress = await validateRegistrationAddress(req.body);
-    if (validatedAddress.error) {
-      return res.status(validatedAddress.status || 400).json({ message: validatedAddress.error });
-    }
-    if (!name || !email || !password || !phone) {
+    const normalizedName = typeof name === 'string' ? name.trim() : '';
+    const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    const normalizedPhone = typeof phone === 'string' ? phone.trim() : '';
+    if (!normalizedName || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail) || !normalizedPhone) {
       return res.status(400).json({
-        message: 'Name, email, password, and phone are required',
+        message: 'A name, valid email address, and phone number are required',
       });
     }
 
-    // Check if user already exists
-    const existingUser = await User.findOne({ email });
+    const validatedAddress = await resolveUserRegistrationLocation(req.body.pincode);
+    if (validatedAddress.error) {
+      return res.status(validatedAddress.status || 400).json({ message: validatedAddress.error });
+    }
+
+    const existingUser = await User.findOne({
+      $or: [{ email: normalizedEmail }, { phone: normalizedPhone }],
+    });
     if (existingUser) {
-      return res.status(400).json({ message: 'User with this email already exists' });
+      return res.status(400).json({
+        message: existingUser.email === normalizedEmail
+          ? 'User with this email already exists'
+          : 'User with this phone number already exists',
+      });
     }
     
-    const hashedPassword = await bcrypt.hash(password, 10);
+    const hashedPassword = await bcrypt.hash(
+      typeof password === 'string' && password ? password : crypto.randomBytes(32).toString('hex'),
+      10
+    );
     const user = new User({
-      name,
-      email,
+      name: normalizedName,
+      email: normalizedEmail,
       password: hashedPassword,
-      phone,
+      phone: normalizedPhone,
       ...validatedAddress.address,
       dateOfBirth: dateOfBirth || undefined,
       maritalStatus: maritalStatus || undefined,
@@ -452,3 +495,98 @@ exports.vendorLogin = async (req, res) => {
   }
 };
 exports.userLogin = (req, res) => login(User, req, res);
+
+const findLoginAccount = async (Model, identifier) => {
+  const normalizedIdentifier = identifier.trim();
+  const matches = await Model.find({
+    $or: [
+      { email: normalizedIdentifier.toLowerCase() },
+      { phone: normalizedIdentifier },
+    ],
+  }).limit(2);
+  if (matches.length > 1) {
+    return { error: 'This phone number is linked to more than one account. Please use your email address.' };
+  }
+  return { user: matches[0] || null };
+};
+
+const validateOtpAccount = (user, role, res) => {
+  if (!user) {
+    res.status(404).json({ message: 'No account was found with that email address or phone number.' });
+    return false;
+  }
+  if (role === 'vendor' && user.status !== 'approved') {
+    res.status(403).json({
+      message: 'Vendor account is pending approval or has been rejected',
+      status: user.status,
+    });
+    return false;
+  }
+  if (role === 'user' && user.status && user.status !== 'active') {
+    res.status(403).json({ message: 'Account is inactive or blocked' });
+    return false;
+  }
+  return true;
+};
+
+exports.requestLoginOtp = async (req, res) => {
+  if (process.env.NODE_ENV === 'production') {
+    return res.status(501).json({ message: 'OTP delivery is not configured for production.' });
+  }
+
+  const role = req.body.role === 'vendor' ? 'vendor' : req.body.role === 'user' ? 'user' : null;
+  const identifier = typeof req.body.identifier === 'string' ? req.body.identifier.trim() : '';
+  if (!role || !identifier) {
+    return res.status(400).json({ message: 'A valid account type and email address or phone number are required.' });
+  }
+
+  try {
+    const accountResult = await findLoginAccount(role === 'vendor' ? Vendor : User, identifier);
+    if (accountResult.error) return res.status(409).json({ message: accountResult.error });
+    const { user } = accountResult;
+    if (!validateOtpAccount(user, role, res)) return undefined;
+
+    demoLoginOtps.set(`${role}:${user._id}`, Date.now() + LOGIN_OTP_TTL_MS);
+    return res.json({
+      message: 'Use the development OTP to continue.',
+      demoOtp: DEMO_LOGIN_OTP,
+    });
+  } catch (error) {
+    return res.status(500).json({ message: error.message });
+  }
+};
+
+exports.verifyLoginOtp = async (req, res) => {
+  if (process.env.NODE_ENV === 'production') {
+    return res.status(501).json({ message: 'OTP delivery is not configured for production.' });
+  }
+
+  const role = req.body.role === 'vendor' ? 'vendor' : req.body.role === 'user' ? 'user' : null;
+  const identifier = typeof req.body.identifier === 'string' ? req.body.identifier.trim() : '';
+  const otp = typeof req.body.otp === 'string' ? req.body.otp.trim() : '';
+  if (!role || !identifier || !/^\d{6}$/.test(otp)) {
+    return res.status(400).json({ message: 'Enter the email address or phone number and a six-digit OTP.' });
+  }
+
+  try {
+    const accountResult = await findLoginAccount(role === 'vendor' ? Vendor : User, identifier);
+    if (accountResult.error) return res.status(409).json({ message: accountResult.error });
+    const { user } = accountResult;
+    if (!validateOtpAccount(user, role, res)) return undefined;
+
+    const otpKey = `${role}:${user._id}`;
+    const expiresAt = demoLoginOtps.get(otpKey);
+    if (otp !== DEMO_LOGIN_OTP || !expiresAt || expiresAt <= Date.now()) {
+      demoLoginOtps.delete(otpKey);
+      return res.status(400).json({ message: 'The OTP is invalid or expired. Request a new code.' });
+    }
+
+    demoLoginOtps.delete(otpKey);
+    const token = generateToken(user);
+    const safeUser = user.toObject();
+    delete safeUser.password;
+    return res.json({ token, user: safeUser });
+  } catch (error) {
+    return res.status(500).json({ message: error.message });
+  }
+};
