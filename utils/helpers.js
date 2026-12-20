@@ -1,5 +1,7 @@
 const Vendor = require('../models/Vendor');
 const Lead = require('../models/Lead');
+const mongoose = require('mongoose');
+const { getActivityCooldownMs } = require('../config/vendorLeadTracking');
 
 const matchVendorsToRequirement = async (requirement) => {
   const { serviceCategory, city } = requirement;
@@ -22,6 +24,7 @@ const sanitizePublicVendor = (vendor) => {
   const vendorObj = vendor.toObject ? vendor.toObject() : { ...vendor };
 
   delete vendorObj.password;
+  delete vendorObj.vendorLeads;
   if (vendorObj.aadhaarDocument) delete vendorObj.aadhaarDocument.documentId;
   if (vendorObj.panDocument) delete vendorObj.panDocument.documentId;
   if (vendorObj.gstDocument) delete vendorObj.gstDocument.documentId;
@@ -159,40 +162,72 @@ const trackVendorLead = async (
   customerPhone,
   contactType,
   requirementId = null,
-  leadId = null
+  leadId = null,
+  customerId = null
 ) => {
-  if (requirementId) {
-    const updatedVendor = await Vendor.findOneAndUpdate(
-      { _id: vendorId, 'vendorLeads.requirementId': requirementId },
-      {
-        $set: {
-          'vendorLeads.$.leadId': leadId,
-          'vendorLeads.$.customerName': customerName,
-          'vendorLeads.$.customerPhone': customerPhone,
-          'vendorLeads.$.contactDate': new Date(),
-          'vendorLeads.$.contactType': contactType,
-        },
-      },
-      { new: true }
-    );
+  const contactDate = new Date();
+  const activity = {
+    customerId: customerId && mongoose.isValidObjectId(customerId)
+      ? new mongoose.Types.ObjectId(customerId)
+      : undefined,
+    requirementId,
+    leadId,
+    customerName,
+    customerPhone,
+    contactDate,
+    contactType,
+  };
+  const cooldownMs = getActivityCooldownMs(contactType);
+  const normalizedPhone = String(customerPhone || '').replace(/\D/g, '');
+  let identityCondition;
 
-    if (updatedVendor) {
-      return updatedVendor;
-    }
+  if (normalizedPhone) {
+    identityCondition = {
+      $regexMatch: {
+        input: { $ifNull: ['$$activity.customerPhone', ''] },
+        regex: `^\\D*${normalizedPhone.split('').join('\\D*')}\\D*$`,
+      },
+    };
+  } else if (activity.customerId) {
+    identityCondition = { $eq: ['$$activity.customerId', activity.customerId] };
+  } else if (leadId && mongoose.isValidObjectId(leadId)) {
+    identityCondition = {
+      $eq: ['$$activity.leadId', new mongoose.Types.ObjectId(leadId)],
+    };
+  } else if (requirementId && mongoose.isValidObjectId(requirementId)) {
+    identityCondition = {
+      $eq: ['$$activity.requirementId', new mongoose.Types.ObjectId(requirementId)],
+    };
   }
 
-  await Vendor.findByIdAndUpdate(vendorId, {
+  const updateFilter = { _id: vendorId };
+  if (cooldownMs > 0 && identityCondition) {
+    const cooldownStartsAt = new Date(contactDate.getTime() - cooldownMs);
+    updateFilter.$expr = {
+      $eq: [
+        {
+          $size: {
+            $filter: {
+              input: { $ifNull: ['$vendorLeads', []] },
+              as: 'activity',
+              cond: {
+                $and: [
+                  { $eq: ['$$activity.contactType', contactType] },
+                  { $gte: ['$$activity.contactDate', cooldownStartsAt] },
+                  identityCondition,
+                ],
+              },
+            },
+          },
+        },
+        0,
+      ],
+    };
+  }
+
+  return Vendor.updateOne(updateFilter, {
     $inc: { leadsCount: 1 },
-    $push: {
-      vendorLeads: {
-        requirementId,
-        leadId,
-        customerName,
-        customerPhone,
-        contactDate: new Date(),
-        contactType,
-      },
-    },
+    $push: { vendorLeads: activity },
   });
 };
 

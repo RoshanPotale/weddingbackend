@@ -45,6 +45,12 @@ router.put('/profile', upload.fields([
 ]), vendorController.updateProfile);
 
 // Leads & Requirements
+router.get('/leads/summary', vendorController.getLeadSummary);
+router.get('/leads/customers', vendorController.getLeadCustomers);
+router.get(
+  '/leads/customers/:customerIdentifier/activities',
+  vendorController.getCustomerActivityHistory
+);
 router.get('/leads', vendorController.getLeads);
 router.get('/requirements', vendorController.getRequirements);
 router.get('/requirements/:requirementId', vendorController.viewRequirement);

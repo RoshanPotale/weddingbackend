@@ -2,8 +2,16 @@ const Vendor = require('../models/Vendor');
 const Lead = require('../models/Lead');
 const User = require('../models/User');
 const Requirement = require('../models/Requirement');
+const mongoose = require('mongoose');
 const upload = require('../config/multer');
 const cloudinary = require('../config/cloudinary');
+const {
+  ACTIVITY_TYPES,
+  buildGroupedCustomersPipeline,
+  buildSummaryPipeline,
+  parseCustomerIdentifier,
+  buildCustomerHistoryPipeline,
+} = require('../utils/vendorLeadAnalytics');
 const {
   checkVendorSubscription,
   trackVendorLead,
@@ -30,6 +38,128 @@ const uploadToCloudinary = (buffer, folder) => {
     uploader.end(buffer);
   });
 };
+
+const getAnalyticsVendor = async (req, res) => {
+  const vendor = await Vendor.findById(req.user.id)
+    .select('status subscriptionStatus subscriptionEndDate');
+  if (!vendor) {
+    res.status(404).json({ message: 'Vendor not found.' });
+    return null;
+  }
+
+  if (!await checkVendorSubscription(vendor)) {
+    res.status(403).json({ message: 'Your subscription has expired or is inactive.' });
+    return null;
+  }
+
+  return vendor;
+};
+
+const parsePagination = (query) => {
+  const parsePositiveInteger = (value, defaultValue, maximum) => {
+    if (value === undefined) return defaultValue;
+    if (!/^\d+$/.test(String(value))) return null;
+    const parsed = Number(value);
+    return Number.isSafeInteger(parsed) && parsed > 0 && parsed <= maximum
+      ? parsed
+      : null;
+  };
+
+  const page = parsePositiveInteger(query.page, 1, 1000000);
+  const limit = parsePositiveInteger(query.limit, 20, 100);
+  if (page === null || limit === null) {
+    return { error: 'Page and limit must be positive integers; limit cannot exceed 100.' };
+  }
+
+  return { page, limit };
+};
+
+const parseAnalyticsFilters = (query) => {
+  const filters = [];
+  const activityType = query.activityType;
+  if (activityType !== undefined) {
+    if (typeof activityType !== 'string' || !ACTIVITY_TYPES.includes(activityType)) {
+      return { error: 'Invalid activityType.' };
+    }
+    filters.push({ 'vendorLeads.contactType': activityType });
+  }
+
+  let hasRequirements;
+  if (query.hasRequirements !== undefined) {
+    if (query.hasRequirements !== 'true' && query.hasRequirements !== 'false') {
+      return { error: 'hasRequirements must be true or false.' };
+    }
+    hasRequirements = query.hasRequirements === 'true';
+  }
+
+  const dateFilter = {};
+  for (const [field, queryName] of [['$gte', 'startDate'], ['$lte', 'endDate']]) {
+    const rawDate = query[queryName];
+    if (rawDate === undefined) continue;
+    if (typeof rawDate !== 'string' || rawDate.length > 50) {
+      return { error: `Invalid ${queryName}.` };
+    }
+
+    const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(rawDate);
+    const date = dateOnlyMatch
+      ? new Date(Date.UTC(
+        Number(dateOnlyMatch[1]),
+        Number(dateOnlyMatch[2]) - 1,
+        Number(dateOnlyMatch[3])
+      ))
+      : new Date(rawDate);
+    if (
+      Number.isNaN(date.getTime()) ||
+      (dateOnlyMatch && (
+        date.getUTCFullYear() !== Number(dateOnlyMatch[1]) ||
+        date.getUTCMonth() !== Number(dateOnlyMatch[2]) - 1 ||
+        date.getUTCDate() !== Number(dateOnlyMatch[3])
+      ))
+    ) {
+      return { error: `Invalid ${queryName}.` };
+    }
+    if (queryName === 'endDate' && dateOnlyMatch) {
+      date.setUTCHours(23, 59, 59, 999);
+    }
+    dateFilter[field] = date;
+  }
+  if (dateFilter.$gte && dateFilter.$lte && dateFilter.$gte > dateFilter.$lte) {
+    return { error: 'startDate must be on or before endDate.' };
+  }
+  if (Object.keys(dateFilter).length) {
+    filters.push({ 'vendorLeads.contactDate': dateFilter });
+  }
+
+  if (query.search !== undefined) {
+    if (typeof query.search !== 'string' || query.search.length > 100) {
+      return { error: 'Search must be a string of 100 characters or fewer.' };
+    }
+    const search = query.search.trim();
+    if (search) {
+      const escapedSearch = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const searchConditions = [
+        { 'vendorLeads.customerName': { $regex: escapedSearch, $options: 'i' } },
+      ];
+      const normalizedPhoneSearch = search.replace(/\D/g, '');
+      if (normalizedPhoneSearch) {
+        searchConditions.push({ normalizedPhone: { $regex: normalizedPhoneSearch } });
+      }
+      filters.push({ $or: searchConditions });
+    }
+  }
+
+  return { filters, hasRequirements };
+};
+
+const getZeroSummary = () => ({
+  totalCustomers: 0,
+  totalProfileViews: 0,
+  totalContactClicks: 0,
+  totalVendorProfileViews: 0,
+  totalVendorContactClicks: 0,
+  totalRequirements: 0,
+  totalActivities: 0,
+});
 
 // Public vendor listing endpoints
 exports.getFeaturedVendors = async (req, res) => {
@@ -219,6 +349,122 @@ exports.getLeads = async (req, res) => {
   }
 };
 
+exports.getLeadSummary = async (req, res) => {
+  try {
+    if (!await getAnalyticsVendor(req, res)) return;
+    const parsedFilters = parseAnalyticsFilters(req.query);
+    if (parsedFilters.error) {
+      return res.status(400).json({ message: parsedFilters.error });
+    }
+
+    const vendorId = new mongoose.Types.ObjectId(req.user.id);
+    const [summary = getZeroSummary()] = await Vendor.aggregate(
+      buildSummaryPipeline(
+        vendorId,
+        parsedFilters.filters,
+        parsedFilters.hasRequirements
+      )
+    ).allowDiskUse(true);
+
+    res.json({ success: true, summary });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+exports.getLeadCustomers = async (req, res) => {
+  try {
+    if (!await getAnalyticsVendor(req, res)) return;
+
+    const pagination = parsePagination(req.query);
+    if (pagination.error) {
+      return res.status(400).json({ message: pagination.error });
+    }
+    const parsedFilters = parseAnalyticsFilters(req.query);
+    if (parsedFilters.error) {
+      return res.status(400).json({ message: parsedFilters.error });
+    }
+
+    const sortBy = req.query.sortBy || 'recentlyActive';
+    if (!['mostActive', 'recentlyActive', 'oldestActivity'].includes(sortBy)) {
+      return res.status(400).json({ message: 'Invalid sortBy.' });
+    }
+
+    const vendorId = new mongoose.Types.ObjectId(req.user.id);
+    const [result = {}] = await Vendor.aggregate(
+      buildGroupedCustomersPipeline(
+        vendorId,
+        parsedFilters.filters,
+        pagination.page,
+        pagination.limit,
+        sortBy,
+        parsedFilters.hasRequirements
+      )
+    ).allowDiskUse(true);
+
+    const totalCustomers = result.metadata?.[0]?.totalCustomers || 0;
+    const totalPages = Math.ceil(totalCustomers / pagination.limit);
+
+    res.json({
+      success: true,
+      summary: result.summary?.[0] || getZeroSummary(),
+      pagination: {
+        currentPage: pagination.page,
+        totalPages,
+        totalCustomers,
+        hasMore: pagination.page < totalPages,
+      },
+      customers: result.customers || [],
+    });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+exports.getCustomerActivityHistory = async (req, res) => {
+  try {
+    if (!await getAnalyticsVendor(req, res)) return;
+
+    const pagination = parsePagination(req.query);
+    if (pagination.error) {
+      return res.status(400).json({ message: pagination.error });
+    }
+    const identifierMatch = parseCustomerIdentifier(req.params.customerIdentifier);
+    if (!identifierMatch) {
+      return res.status(400).json({ message: 'Invalid customerIdentifier.' });
+    }
+
+    const vendorId = new mongoose.Types.ObjectId(req.user.id);
+    const [result = {}] = await Vendor.aggregate(
+      buildCustomerHistoryPipeline(
+        vendorId,
+        identifierMatch,
+        pagination.page,
+        pagination.limit
+      )
+    ).allowDiskUse(true);
+    const totalRecords = result.metadata?.[0]?.totalRecords || 0;
+    if (!totalRecords) {
+      return res.status(404).json({ message: 'Customer activity was not found.' });
+    }
+
+    const totalPages = Math.ceil(totalRecords / pagination.limit);
+    res.json({
+      success: true,
+      customer: result.customer?.[0] || { customerName: null, customerPhone: null },
+      pagination: {
+        currentPage: pagination.page,
+        totalPages,
+        totalRecords,
+        hasMore: pagination.page < totalPages,
+      },
+      activities: result.activities || [],
+    });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
 exports.getSubscriptionStatus = async (req, res) => {
   try {
     const vendor = await Vendor.findById(req.user.id);
@@ -311,6 +557,15 @@ exports.viewRequirement = async (req, res) => {
     });
 
     if (existingLead) {
+      await trackVendorLead(
+        req.user.id,
+        existingLead.customerName,
+        existingLead.customerPhone,
+        'vendorViewedCustomer',
+        existingLead.requirementId?._id,
+        existingLead._id,
+        existingLead.requirementId?.userId?._id || existingLead.requirementId?.userId
+      );
       const responseLead = existingLead.toObject();
       if (responseLead.quotationStatus !== 'approved') {
         delete responseLead.customerPhone;
@@ -372,7 +627,8 @@ exports.viewRequirement = async (req, res) => {
       requirement.customerPhone,
       'vendorViewedCustomer',
       requirement._id,
-      lead._id
+      lead._id,
+      requirement.userId
     );
 
     const populatedLead = await Lead.findById(lead._id).populate({
@@ -398,12 +654,21 @@ exports.viewRequirement = async (req, res) => {
 exports.viewCustomer = async (req, res) => {
   const { leadId } = req.params;
   try {
-    const lead = await Lead.findById(leadId).populate('requirementId');
+    const lead = await Lead.findOne({ _id: leadId, vendorId: req.user.id })
+      .populate('requirementId');
     if (!lead) {
       return res.status(404).json({ message: 'Lead not found' });
     }
 
-    await trackVendorLead(req.user.id, lead.customerName, lead.customerPhone, 'vendorViewedCustomer', lead.requirementId, lead._id);
+    await trackVendorLead(
+      req.user.id,
+      lead.customerName,
+      lead.customerPhone,
+      'vendorViewedCustomer',
+      lead.requirementId,
+      lead._id,
+      lead.userId || lead.requirementId?.userId
+    );
 
     if (lead.quotationStatus !== 'approved' && lead.contactType !== 'vendorContactedCustomer') {
       return res.status(403).json({ message: 'Customer contact information is only available after the quotation is approved or after contact is made.' });
@@ -418,14 +683,23 @@ exports.viewCustomer = async (req, res) => {
 exports.contactCustomer = async (req, res) => {
   const { leadId } = req.params;
   try {
-    const lead = await Lead.findById(leadId).populate('requirementId');
+    const lead = await Lead.findOne({ _id: leadId, vendorId: req.user.id })
+      .populate('requirementId');
     if (!lead) {
       return res.status(404).json({ message: 'Lead not found' });
     }
 
     lead.contactType = 'vendorContactedCustomer';
     await lead.save();
-    await trackVendorLead(req.user.id, lead.customerName, lead.customerPhone, 'vendorContactedCustomer', lead.requirementId, lead._id);
+    await trackVendorLead(
+      req.user.id,
+      lead.customerName,
+      lead.customerPhone,
+      'vendorContactedCustomer',
+      lead.requirementId,
+      lead._id,
+      lead.userId || lead.requirementId?.userId
+    );
 
     await User.findOneAndUpdate(
       { 'leads.leadId': lead._id },
@@ -531,7 +805,7 @@ exports.updateProfile = async (req, res) => {
 
     // Basic info
     const {
-      businessName, ownerName, phone, whatsapp, address, city, state,
+      businessName, ownerName, phone, whatsapp, addressLine, city, state,
       experience, teamSize, description, pricingRange,
       perPlateCharge, perPlateChargeVeg, perPlateChargeNonVeg, maximumCapacity,
       weddingsCovered, responseTime, gpsLocationUrl, slug, isDestinationWeddingAvailable,
@@ -543,7 +817,7 @@ exports.updateProfile = async (req, res) => {
     if (ownerName)                      updateFields.ownerName = ownerName;
     if (phone)                          updateFields.phone = phone;
     if (whatsapp)                       updateFields.whatsapp = whatsapp;
-    if (address)                        updateFields.address = address;
+    if (addressLine)                        updateFields.addressLine = addressLine;
     if (city)                           updateFields.city = city;
     if (state)                          updateFields.state = state;
     if (experience !== undefined)       updateFields.experience = experience;
@@ -630,9 +904,21 @@ exports.updateProfile = async (req, res) => {
 };
 
 exports.trackLead = async (req, res) => {
-  const { vendorId, customerName, customerPhone, contactType, requirementId, leadId } = req.body;
+  const { customerName, customerPhone, contactType, requirementId, leadId, customerId } = req.body;
   try {
-    await trackVendorLead(vendorId, customerName, customerPhone, contactType, requirementId, leadId);
+    if (!ACTIVITY_TYPES.includes(contactType)) {
+      return res.status(400).json({ message: 'Invalid activity type.' });
+    }
+
+    await trackVendorLead(
+      req.user.id,
+      customerName,
+      customerPhone,
+      contactType,
+      requirementId,
+      leadId,
+      customerId
+    );
     res.json({ message: 'Lead tracked successfully' });
   } catch (error) {
     res.status(500).json({ message: error.message });

@@ -302,6 +302,10 @@ const vendorSchema = new mongoose.Schema(
     },
     vendorLeads: [
       {
+        customerId: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "User",
+        },
         requirementId: {
           type: mongoose.Schema.Types.ObjectId,
           ref: "Requirement",

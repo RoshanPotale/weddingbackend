@@ -72,7 +72,9 @@ exports.viewVendors = async (req, res) => {
       query.city = city;
     }
 
-    const vendors = await Vendor.find(query).populate('category');
+    const vendors = await Vendor.find(query)
+      .select('-password -vendorLeads')
+      .populate('category');
     res.json(vendors);
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -82,7 +84,9 @@ exports.viewVendors = async (req, res) => {
 exports.viewVendorDetails = async (req, res) => {
   const { vendorId } = req.params;
   try {
-    const vendor = await Vendor.findById(vendorId).populate('category');
+    const vendor = await Vendor.findById(vendorId)
+      .select('-password -vendorLeads')
+      .populate('category');
     if (!vendor) {
       return res.status(404).json({ message: 'Vendor not found' });
     }
@@ -96,7 +100,15 @@ exports.viewVendorDetails = async (req, res) => {
     const customerPhone = currentUser.phone;
 
     // Track customer viewed vendor and save to user's direct leads
-    await trackVendorLead(vendorId, customerName, customerPhone, 'customerViewedVendor');
+    await trackVendorLead(
+      vendorId,
+      customerName,
+      customerPhone,
+      'customerViewedVendor',
+      null,
+      null,
+      req.user.id
+    );
     
     // Check if this lead already exists to avoid duplicates
     const existingLead = currentUser.leads.find(
@@ -196,7 +208,15 @@ exports.contactVendor = async (req, res) => {
     const nameToSave = customerName || currentUser.name;
     const phoneToSave = customerPhone || currentUser.phone;
 
-    await trackVendorLead(vendorId, nameToSave, phoneToSave, 'customerContactedVendor');
+    await trackVendorLead(
+      vendorId,
+      nameToSave,
+      phoneToSave,
+      'customerContactedVendor',
+      null,
+      null,
+      req.user.id
+    );
     const leadFilter = {
       vendorId,
       userId: currentUser._id,

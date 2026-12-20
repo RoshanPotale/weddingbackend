@@ -60,11 +60,13 @@ const getProfileFields = (role, body, files) => {
       break;
 
     case 'vendor':
-      const { businessName, ownerName, whatsapp, address, experience, teamSize, description, pricingRange, perPlateCharge, perPlateChargeVeg, perPlateChargeNonVeg, maximumCapacity, aadhaarId, panId, gstId, category, subCategory } = body;
+      const { businessName, ownerName, whatsapp, address, addressLine, experience, teamSize, description, pricingRange, perPlateCharge, perPlateChargeVeg, perPlateChargeNonVeg, maximumCapacity, aadhaarId, panId, gstId, category, subCategory } = body;
       if (businessName) commonFields.businessName = businessName;
       if (ownerName) commonFields.ownerName = ownerName;
       if (whatsapp) commonFields.whatsapp = whatsapp;
-      if (address) commonFields.address = address;
+      if (addressLine !== undefined || address !== undefined) {
+        commonFields.addressLine = addressLine ?? address;
+      }
       if (experience !== undefined) commonFields.experience = experience;
       if (teamSize !== undefined) commonFields.teamSize = teamSize;
       if (description) commonFields.description = description;
@@ -97,13 +99,13 @@ const getProfileFields = (role, body, files) => {
     case 'user':
       {
         const {
-          address,
+          addressLine,
           dateOfBirth,
           maritalStatus,
           gender,
           occupation,
         } = body;
-        if (address !== undefined) commonFields.address = address;
+        if (addressLine !== undefined) commonFields.addressLine = addressLine;
         [
           'addressLine',
           'landmark',
