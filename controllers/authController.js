@@ -456,6 +456,17 @@ exports.vendorRegister = async (req, res) => {
     if (error.errors) {
       console.error('Validation errors:', error.errors);
     }
+    if (error.code === 11000) {
+      const duplicateField = Object.keys(error.keyPattern || {})[0];
+      return res.status(409).json({
+        message: duplicateField === 'email'
+          ? 'Vendor with this email already exists'
+          : 'A vendor with this information already exists',
+      });
+    }
+    if (error.name === 'ValidationError' || error.name === 'CastError') {
+      return res.status(400).json({ message: error.message });
+    }
     res.status(500).json({ 
       message: error.message || 'Failed to register vendor. Please try again.',
       error: process.env.NODE_ENV === 'development' ? error.message : undefined

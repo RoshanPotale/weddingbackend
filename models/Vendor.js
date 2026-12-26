@@ -520,4 +520,15 @@ const vendorSchema = new mongoose.Schema(
   { timestamps: true },
 );
 
+vendorSchema.pre("validate", function () {
+  if (!this.slug && this.businessName) {
+    const businessSlug = this.businessName
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "");
+    this.slug = `${businessSlug || "vendor"}-${this._id}`;
+  }
+});
+
 module.exports = mongoose.model("Vendor", vendorSchema);
