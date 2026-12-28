@@ -6,7 +6,11 @@ const Category = require('../models/Category');
 const mongoose = require('mongoose');
 const https = require('https');
 const cloudinary = require('../config/cloudinary');
-const { matchVendorsToRequirement, trackVendorLead } = require('../utils/helpers');
+const {
+  matchVendorsToRequirement,
+  sanitizePublicVendor,
+  trackVendorLead,
+} = require('../utils/helpers');
 
 const uploadToCloudinary = (buffer, folder) => {
   return new Promise((resolve, reject) => {
@@ -26,8 +30,31 @@ const uploadToCloudinary = (buffer, folder) => {
 };
 
 exports.postRequirement = async (req, res) => {
-  const { customerName, customerPhone, serviceCategory, city, eventDate, budget, guestCount, description } = req.body;
+  const {
+    customerName,
+    customerPhone,
+    serviceCategory,
+    city,
+    eventDate,
+    budget,
+    guestCount,
+    description,
+    hideContactNumber,
+  } = req.body;
   try {
+    if (hideContactNumber !== undefined && typeof hideContactNumber !== 'boolean') {
+      return res.status(400).json({ message: 'hideContactNumber must be true or false' });
+    }
+
+    const user = await User.findById(req.user.id);
+    if (!user) {
+      return res.status(404).json({ message: 'User not found' });
+    }
+    const shouldHideContactNumber =
+      hideContactNumber === undefined
+        ? user.hideContactNumber !== false
+        : hideContactNumber;
+
     // Find category by name or use ObjectId directly
     let categoryId = serviceCategory;
     if (typeof serviceCategory === 'string' && serviceCategory.length > 10) {
@@ -44,6 +71,7 @@ exports.postRequirement = async (req, res) => {
       userId: req.user.id,
       customerName,
       customerPhone,
+      hideContactNumber: shouldHideContactNumber,
       serviceCategory: categoryId,
       city,
       eventDate,
@@ -51,6 +79,9 @@ exports.postRequirement = async (req, res) => {
       guestCount,
       description,
     });
+    await requirement.validate();
+    user.hideContactNumber = shouldHideContactNumber;
+    await user.save();
     await requirement.save();
 
     res.status(201).json(requirement);
@@ -75,7 +106,7 @@ exports.viewVendors = async (req, res) => {
     const vendors = await Vendor.find(query)
       .select('-password -vendorLeads')
       .populate('category');
-    res.json(vendors);
+    res.json(vendors.map((vendor) => sanitizePublicVendor(vendor)));
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -131,7 +162,7 @@ exports.viewVendorDetails = async (req, res) => {
       });
     }
     
-    res.json(vendor);
+    res.json(sanitizePublicVendor(vendor));
   } catch (error) {
     res.status(500).json({ message: error.message });
   }

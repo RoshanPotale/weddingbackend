@@ -1,5 +1,27 @@
 # Vendor Availability API - Implementation Guide
 
+## Current visibility and privacy behavior
+
+The public `GET /vendor/:vendorId/availability` response includes
+`availabilityCalendar` and only event dates/statuses. When the setting is
+disabled, it returns an empty `bookings` array. Customer names, phone numbers,
+locations, and booking amounts are not exposed by this public endpoint.
+
+The authenticated vendor can change the setting with
+`PUT /vendor/availability-calendar` and `{ "availabilityCalendar": true }` (or
+`false`). The Booking Dashboard and the vendor's own calendar provide controls;
+users do not see those controls, and the vendor detail page omits the calendar
+when it is disabled.
+
+Requirement contact privacy is controlled separately. Users choose
+`hideContactNumber` when posting a requirement; the choice is stored on both
+the user and that requirement (default `true`). Vendors see the phone number
+immediately only when the user chose not to hide it. Otherwise, each vendor
+receives it only after that vendor's quotation is approved.
+
+The older examples below predate these visibility and privacy rules; use this
+section as the current API contract.
+
 ## Problem Fixed
 
 **Issue**: Getting 403 (Forbidden) error when trying to display vendor booking calendar on VendorDetails page

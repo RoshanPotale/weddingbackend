@@ -151,6 +151,23 @@ const parseAnalyticsFilters = (query) => {
   return { filters, hasRequirements };
 };
 
+const getHiddenRequirementPhones = async (vendorId) => {
+  const leads = await Lead.find({ vendorId, requirementId: { $ne: null } })
+    .populate('requirementId', 'hideContactNumber')
+    .select('customerPhone approvedByUser quotationStatus requirementId');
+
+  return new Set(
+    leads
+      .filter((lead) =>
+        lead.requirementId?.hideContactNumber !== false &&
+        lead.approvedByUser !== true &&
+        lead.quotationStatus !== 'approved'
+      )
+      .map((lead) => String(lead.customerPhone || '').replace(/\D/g, ''))
+      .filter(Boolean)
+  );
+};
+
 const getZeroSummary = () => ({
   totalCustomers: 0,
   totalProfileViews: 0,
@@ -287,28 +304,47 @@ exports.getVendorById = async (req, res) => {
 // Public endpoint - get vendor booking availability
 exports.getVendorAvailability = async (req, res) => {
   try {
-    const vendor = await Vendor.findById(req.params.vendorId).select('bookings');
+    const vendor = await Vendor.findById(req.params.vendorId)
+      .select('bookings availabilityCalendar');
     if (!vendor) {
       return res.status(404).json({ message: 'Vendor not found' });
     }
 
     const availability = {
       vendorId: vendor._id,
-      bookings: vendor.bookings.map(booking => ({
-        _id: booking._id,
-        bookingDate: booking.bookingDate,
-        eventDate: booking.eventDate,
-        customerName: booking.customerName,
-        contactNumber: booking.contactNumber,
-        bookingFrom: booking.bookingFrom,
-        eventLocation: booking.eventLocation,
-        bookingAmount: booking.bookingAmount,
-        bookingStatus: booking.bookingStatus,
-        paymentStatus: booking.paymentStatus
-      }))
+      availabilityCalendar: vendor.availabilityCalendar !== false,
+      bookings: vendor.availabilityCalendar === false
+        ? []
+        : vendor.bookings.map(booking => ({
+          eventDate: booking.eventDate,
+          bookingStatus: booking.bookingStatus,
+        })),
     };
 
     res.json(availability);
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+exports.updateAvailabilityCalendar = async (req, res) => {
+  try {
+    const { availabilityCalendar } = req.body;
+    if (typeof availabilityCalendar !== 'boolean') {
+      return res.status(400).json({ message: 'availabilityCalendar must be true or false' });
+    }
+
+    const vendor = await Vendor.findById(req.user.id);
+    if (!vendor) {
+      return res.status(404).json({ message: 'Vendor not found' });
+    }
+
+    vendor.availabilityCalendar = availabilityCalendar;
+    await vendor.save();
+    res.json({
+      message: 'Availability calendar visibility updated',
+      availabilityCalendar: vendor.availabilityCalendar,
+    });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -335,10 +371,22 @@ exports.getLeads = async (req, res) => {
       const viewedByEntry = leadObj.requirementId?.viewedBy?.find(
         (viewed) => viewed.vendorId.toString() === req.user.id.toString()
       );
-      const isApproved = viewedByEntry?.approvedByUser || false;
+      const isApproved = leadObj.approvedByUser || viewedByEntry?.approvedByUser || false;
+      const canViewPhone =
+        leadObj.requirementId?.hideContactNumber === false || isApproved;
 
-      if (!isApproved && leadObj.requirementId) {
+      if (!canViewPhone) {
         delete leadObj.customerPhone;
+        if (leadObj.requirementId) {
+          delete leadObj.requirementId.customerPhone;
+        }
+      }
+      if (leadObj.requirementId?.userId) {
+        if (!canViewPhone) delete leadObj.requirementId.userId.phone;
+        if (!isApproved) delete leadObj.requirementId.userId.email;
+      }
+      if (!isApproved && leadObj.requirementId) {
+        delete leadObj.requirementId.customerEmail;
       }
       return leadObj;
     });
@@ -404,6 +452,22 @@ exports.getLeadCustomers = async (req, res) => {
 
     const totalCustomers = result.metadata?.[0]?.totalCustomers || 0;
     const totalPages = Math.ceil(totalCustomers / pagination.limit);
+    const hiddenPhones = await getHiddenRequirementPhones(req.user.id);
+    const customers = (result.customers || []).map((customer) => {
+      const normalizedPhone = String(customer.customerPhone || '').replace(/\D/g, '');
+      const safeCustomer = { ...customer };
+      delete safeCustomer.customerId;
+      delete safeCustomer.customerActivityId;
+      if (!hiddenPhones.has(normalizedPhone)) return safeCustomer;
+
+      return {
+        ...safeCustomer,
+        customerIdentifier: customer.customerId
+          ? `user-${customer.customerId}`
+          : `activity-${customer.customerActivityId}`,
+        customerPhone: null,
+      };
+    });
 
     res.json({
       success: true,
@@ -414,7 +478,7 @@ exports.getLeadCustomers = async (req, res) => {
         totalCustomers,
         hasMore: pagination.page < totalPages,
       },
-      customers: result.customers || [],
+      customers,
     });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -449,9 +513,19 @@ exports.getCustomerActivityHistory = async (req, res) => {
     }
 
     const totalPages = Math.ceil(totalRecords / pagination.limit);
+    const hiddenPhones = await getHiddenRequirementPhones(req.user.id);
+    const customer = result.customer?.[0] || {
+      customerName: null,
+      customerPhone: null,
+    };
+    const normalizedPhone = String(customer.customerPhone || '').replace(/\D/g, '');
+    if (hiddenPhones.has(normalizedPhone)) {
+      customer.customerPhone = null;
+    }
+
     res.json({
       success: true,
-      customer: result.customer?.[0] || { customerName: null, customerPhone: null },
+      customer,
       pagination: {
         currentPage: pagination.page,
         totalPages,
@@ -530,9 +604,27 @@ exports.getRequirements = async (req, res) => {
 
     const requirements = await Requirement.find({})
       .populate('serviceCategory')
-      .populate('userId', 'name phone email city');
+      .populate('userId', 'name phone email city')
+      .lean();
 
-    res.json(requirements);
+    const safeRequirements = requirements.map((requirement) => {
+      const viewedByEntry = requirement.viewedBy?.find(
+        (viewed) => viewed.vendorId?.toString() === req.user.id.toString()
+      );
+      const isApproved = viewedByEntry?.approvedByUser === true;
+      const canViewPhone = requirement.hideContactNumber === false || isApproved;
+
+      if (!canViewPhone) {
+        delete requirement.customerPhone;
+        if (requirement.userId) delete requirement.userId.phone;
+      }
+      if (!isApproved && requirement.userId) {
+        delete requirement.userId.email;
+      }
+      return requirement;
+    });
+
+    res.json(safeRequirements);
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -567,11 +659,22 @@ exports.viewRequirement = async (req, res) => {
         existingLead.requirementId?.userId?._id || existingLead.requirementId?.userId
       );
       const responseLead = existingLead.toObject();
-      if (responseLead.quotationStatus !== 'approved') {
+      const isApproved =
+        responseLead.approvedByUser === true ||
+        responseLead.quotationStatus === 'approved';
+      const canViewPhone =
+        responseLead.requirementId?.hideContactNumber === false || isApproved;
+      if (!canViewPhone) {
         delete responseLead.customerPhone;
+        if (responseLead.requirementId) {
+          delete responseLead.requirementId.customerPhone;
+        }
         if (responseLead.requirementId?.userId) {
           delete responseLead.requirementId.userId.phone;
         }
+      }
+      if (!isApproved && responseLead.requirementId?.userId) {
+        delete responseLead.requirementId.userId.email;
       }
       return res.json(responseLead);
     }
@@ -638,11 +741,22 @@ exports.viewRequirement = async (req, res) => {
 
     const responseLead = populatedLead.toObject();
 
-    if (responseLead.quotationStatus !== 'approved') {
+    const isApproved =
+      responseLead.approvedByUser === true ||
+      responseLead.quotationStatus === 'approved';
+    const canViewPhone =
+      responseLead.requirementId?.hideContactNumber === false || isApproved;
+    if (!canViewPhone) {
       delete responseLead.customerPhone;
+      if (responseLead.requirementId) {
+        delete responseLead.requirementId.customerPhone;
+      }
       if (responseLead.requirementId?.userId) {
         delete responseLead.requirementId.userId.phone;
       }
+    }
+    if (!isApproved && responseLead.requirementId?.userId) {
+      delete responseLead.requirementId.userId.email;
     }
 
     res.json(responseLead);
@@ -670,8 +784,9 @@ exports.viewCustomer = async (req, res) => {
       lead.userId || lead.requirementId?.userId
     );
 
-    if (lead.quotationStatus !== 'approved' && lead.contactType !== 'vendorContactedCustomer') {
-      return res.status(403).json({ message: 'Customer contact information is only available after the quotation is approved or after contact is made.' });
+    const isApproved = lead.approvedByUser === true || lead.quotationStatus === 'approved';
+    if (lead.requirementId?.hideContactNumber !== false && !isApproved) {
+      return res.status(403).json({ message: 'Customer contact information is only available after the quotation is approved.' });
     }
 
     res.json({ customerPhone: lead.customerPhone });
@@ -687,6 +802,11 @@ exports.contactCustomer = async (req, res) => {
       .populate('requirementId');
     if (!lead) {
       return res.status(404).json({ message: 'Lead not found' });
+    }
+
+    const isApproved = lead.approvedByUser === true || lead.quotationStatus === 'approved';
+    if (lead.requirementId?.hideContactNumber !== false && !isApproved) {
+      return res.status(403).json({ message: 'Customer contact information is only available after the quotation is approved.' });
     }
 
     lead.contactType = 'vendorContactedCustomer';
@@ -1177,12 +1297,17 @@ exports.createBooking = async (req, res) => {
  */
 exports.getAllBookings = async (req, res) => {
   try {
-    const vendor = await Vendor.findById(req.user.id).select('bookings');
+    const vendor = await Vendor.findById(req.user.id)
+      .select('bookings availabilityCalendar');
     if (!vendor) return res.status(404).json({ message: 'Vendor not found' });
 
     const sortedBookings = vendor.bookings.sort((a, b) => new Date(b.bookingDate) - new Date(a.bookingDate));
 
-    res.json({ totalBookings: sortedBookings.length, bookings: sortedBookings });
+    res.json({
+      totalBookings: sortedBookings.length,
+      bookings: sortedBookings,
+      availabilityCalendar: vendor.availabilityCalendar !== false,
+    });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }

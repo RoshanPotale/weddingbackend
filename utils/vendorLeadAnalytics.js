@@ -172,6 +172,8 @@ const getCustomerGroups = (sortBy, hasRequirements) => {
     {
       $group: {
         _id: '$customerIdentifier',
+        customerId: { $first: '$vendorLeads.customerId' },
+        customerActivityId: { $first: '$vendorLeads._id' },
         customerName: { $first: '$vendorLeads.customerName' },
         customerPhone: { $first: '$vendorLeads.customerPhone' },
         profileViews: {
@@ -201,6 +203,8 @@ const getCustomerGroups = (sortBy, hasRequirements) => {
       $project: {
         _id: 0,
         customerIdentifier: '$_id',
+        customerId: 1,
+        customerActivityId: 1,
         customerName: 1,
         customerPhone: 1,
         profileViews: 1,

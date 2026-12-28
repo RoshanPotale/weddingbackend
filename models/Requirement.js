@@ -14,6 +14,10 @@ const requirementSchema = new mongoose.Schema({
     type: String,
     required: true,
   },
+  hideContactNumber: {
+    type: Boolean,
+    default: true,
+  },
   serviceCategory: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Category',

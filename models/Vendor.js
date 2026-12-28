@@ -165,6 +165,10 @@ const vendorSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    availabilityCalendar: {
+      type: Boolean,
+      default: true,
+    },
 
     // Documents with ID and URL
     aadhaarDocument: {

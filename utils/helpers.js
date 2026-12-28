@@ -25,6 +25,7 @@ const sanitizePublicVendor = (vendor) => {
 
   delete vendorObj.password;
   delete vendorObj.vendorLeads;
+  delete vendorObj.bookings;
   if (vendorObj.aadhaarDocument) delete vendorObj.aadhaarDocument.documentId;
   if (vendorObj.panDocument) delete vendorObj.panDocument.documentId;
   if (vendorObj.gstDocument) delete vendorObj.gstDocument.documentId;

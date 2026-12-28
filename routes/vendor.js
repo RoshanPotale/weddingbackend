@@ -76,6 +76,7 @@ router.put('/faqs/:faqId', vendorController.updateFaq);
 router.delete('/faqs/:faqId', vendorController.deleteFaq);
 
 // ============ BOOKING ROUTES ============
+router.put('/availability-calendar', vendorController.updateAvailabilityCalendar);
 router.post('/bookings', vendorController.createBooking);
 router.get('/bookings', vendorController.getAllBookings);
 router.get('/bookings/stats/summary', vendorController.getBookingStats);
