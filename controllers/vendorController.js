@@ -22,6 +22,39 @@ const {
   recalculateReviewStats,
 } = require('../utils/helpers');
 
+const parseGeoLocation = (value) => {
+  if (value === undefined) return { unchanged: true };
+  if (value === null || value === '' || value === 'null') return { location: null };
+
+  let parsed = value;
+  if (typeof parsed === 'string') {
+    try {
+      parsed = JSON.parse(parsed);
+    } catch {
+      return { error: 'location must be valid GeoJSON or [longitude, latitude] coordinates' };
+    }
+  }
+
+  const coordinates = parsed?.coordinates || parsed;
+  if (!Array.isArray(coordinates) || coordinates.length !== 2) {
+    return { error: 'location.coordinates must contain exactly longitude and latitude' };
+  }
+
+  const longitude = Number(coordinates[0]);
+  const latitude = Number(coordinates[1]);
+  if (!Number.isFinite(longitude) || !Number.isFinite(latitude)) {
+    return { error: 'Longitude and latitude must be valid numbers' };
+  }
+  if (longitude < -180 || longitude > 180 || latitude < -90 || latitude > 90) {
+    return { error: 'Latitude must be between -90 and 90; longitude must be between -180 and 180' };
+  }
+  if (longitude === 0 && latitude === 0) {
+    return { error: 'Invalid placeholder coordinates [0, 0]' };
+  }
+
+  return { location: { type: 'Point', coordinates: [longitude, latitude] } };
+};
+
 const uploadToCloudinary = (buffer, folder) => {
   return new Promise((resolve, reject) => {
     const uploader = cloudinary.uploader.upload_stream(
@@ -246,18 +279,141 @@ exports.getAllVendors = async (req, res) => {
   try {
     const filter = { status: 'approved', subscriptionStatus: 'active' };
 
-    if (req.query.category) filter.category = req.query.category;
-    if (req.query.subCategory) filter.subCategory = req.query.subCategory;
-    if (req.query.city && req.query.city.trim()) {
-      filter.city = req.query.city.trim();
+    if (req.query.category) {
+      filter.category = mongoose.isValidObjectId(req.query.category)
+        ? new mongoose.Types.ObjectId(req.query.category)
+        : req.query.category;
     }
+    if (req.query.subCategory) {
+      filter.subCategory = mongoose.isValidObjectId(req.query.subCategory)
+        ? new mongoose.Types.ObjectId(req.query.subCategory)
+        : req.query.subCategory;
+    }
+    if (req.query.city && req.query.city.trim()) {
+      filter.city = { $regex: `^${req.query.city.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' };
+    }
+    if (req.query.state && req.query.state.trim()) {
+      filter.state = { $regex: `^${req.query.state.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' };
+    }
+    if (req.query.minPrice !== undefined || req.query.maxPrice !== undefined) {
+      const priceFilter = {};
+      if (req.query.minPrice !== undefined) {
+        const minPrice = Number(req.query.minPrice);
+        if (!Number.isFinite(minPrice) || minPrice < 0) return res.status(400).json({ message: 'Invalid minPrice.' });
+        priceFilter.$gte = minPrice;
+      }
+      if (req.query.maxPrice !== undefined) {
+        const maxPrice = Number(req.query.maxPrice);
+        if (!Number.isFinite(maxPrice) || maxPrice < 0) return res.status(400).json({ message: 'Invalid maxPrice.' });
+        priceFilter.$lte = maxPrice;
+      }
+      filter.pricingRange = priceFilter;
+    }
+    if (req.query.minRating !== undefined) {
+      const minRating = Number(req.query.minRating);
+      if (!Number.isFinite(minRating) || minRating < 0 || minRating > 10) {
+        return res.status(400).json({ message: 'Invalid minRating.' });
+      }
+      filter.averageRating = { $gte: minRating };
+    }
+    if (req.query.featured === 'true') filter.isFeatured = true;
 
-    let vendors = await Vendor.find(filter)
-      .populate('category')
-      .populate('subCategory')
-      .select('-password -aadhaarDocument.documentId -panDocument.documentId -gstDocument.documentId')
-      .sort({ createdAt: -1 })
-      .lean();
+    const latitudeRaw = req.query.latitude;
+    const longitudeRaw = req.query.longitude;
+    const hasUserCoordinates = latitudeRaw !== undefined || longitudeRaw !== undefined;
+    let vendors;
+
+    if (hasUserCoordinates) {
+      const latitude = Number(latitudeRaw);
+      const longitude = Number(longitudeRaw);
+      if (
+        latitudeRaw === undefined || longitudeRaw === undefined ||
+        !Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+        latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180 ||
+        (latitude === 0 && longitude === 0)
+      ) {
+        return res.status(400).json({ message: 'A valid latitude and longitude are required.' });
+      }
+
+      const pipeline = [
+        {
+          $geoNear: {
+            near: { type: 'Point', coordinates: [longitude, latitude] },
+            key: 'location',
+            distanceField: 'distanceInMeters',
+            spherical: true,
+            query: filter,
+          },
+        },
+        {
+          $addFields: {
+            distanceInKm: {
+              $round: [{ $divide: ['$distanceInMeters', 1000] }, 1],
+            },
+          },
+        },
+        {
+          $lookup: { from: 'categories', localField: 'category', foreignField: '_id', as: 'category' },
+        },
+        { $unwind: { path: '$category', preserveNullAndEmptyArrays: true } },
+        {
+          $lookup: { from: 'subcategories', localField: 'subCategory', foreignField: '_id', as: 'subCategory' },
+        },
+        { $unwind: { path: '$subCategory', preserveNullAndEmptyArrays: true } },
+      ];
+
+      if (req.query.sortBy && req.query.sortBy !== 'distance') {
+        return res.status(400).json({ message: 'Invalid sortBy. Use sortBy=distance.' });
+      }
+      if (req.query.sortBy === 'distance') {
+        pipeline.push({ $sort: { distanceInMeters: 1, featuredOrder: 1, createdAt: -1 } });
+      } else {
+        pipeline.push({ $sort: { featuredOrder: 1, createdAt: -1 } });
+      }
+
+      if (req.query.page !== undefined || req.query.limit !== undefined) {
+        const page = Number(req.query.page || 1);
+        const limit = Number(req.query.limit || 20);
+        if (!Number.isInteger(page) || page < 1 || !Number.isInteger(limit) || limit < 1 || limit > 100) {
+          return res.status(400).json({ message: 'Page must be positive; limit must be between 1 and 100.' });
+        }
+        pipeline.push({ $skip: (page - 1) * limit }, { $limit: limit });
+      }
+
+      vendors = await Vendor.aggregate(pipeline).allowDiskUse(true);
+      vendors = vendors.map((vendor) => sanitizePublicVendor(vendor));
+    } else {
+      let vendorQuery = Vendor.find(filter)
+        .populate('category')
+        .populate('subCategory')
+        .select('-password -aadhaarDocument.documentId -panDocument.documentId -gstDocument.documentId');
+
+      if (req.query.sortBy && req.query.sortBy !== 'distance') {
+        if (req.query.sortBy !== 'featured') {
+          return res.status(400).json({ message: 'Invalid sortBy.' });
+        }
+      }
+      if (req.query.sortBy === 'distance') {
+        return res.status(400).json({ message: 'latitude and longitude are required when sortBy=distance.' });
+      }
+      if (req.query.sortBy === 'featured') {
+        vendorQuery = vendorQuery.sort({ featuredOrder: 1, createdAt: -1 });
+      } else {
+        vendorQuery = vendorQuery.sort({ createdAt: -1 });
+      }
+
+      if (req.query.page !== undefined || req.query.limit !== undefined) {
+        const page = Number(req.query.page || 1);
+        const limit = Number(req.query.limit || 20);
+        if (!Number.isInteger(page) || page < 1 || !Number.isInteger(limit) || limit < 1 || limit > 100) {
+          return res.status(400).json({ message: 'Page must be positive; limit must be between 1 and 100.' });
+        }
+        vendorQuery = vendorQuery.skip((page - 1) * limit).limit(limit);
+      }
+
+      vendors = await vendorQuery.lean();
+      vendors = vendors.map((vendor) => sanitizePublicVendor(vendor));
+    }
 
     if (req.query.excludeTop === 'true' && req.query.category) {
       const topVendors = [...vendors]
@@ -922,6 +1078,23 @@ exports.updateProfile = async (req, res) => {
     }
 
     const updateFields = {};
+
+    if (Object.prototype.hasOwnProperty.call(req.body, 'location') ||
+        req.body.latitude !== undefined || req.body.longitude !== undefined) {
+      let locationValue = req.body.location;
+      if (locationValue === undefined && req.body.latitude !== undefined && req.body.longitude !== undefined) {
+        locationValue = [req.body.longitude, req.body.latitude];
+      }
+      const parsedLocation = parseGeoLocation(locationValue);
+      if (parsedLocation.error) {
+        return res.status(400).json({ message: parsedLocation.error });
+      }
+      if (parsedLocation.location === null) {
+        updateFields.location = null;
+      } else if (parsedLocation.location) {
+        updateFields.location = parsedLocation.location;
+      }
+    }
 
     // Basic info
     const {

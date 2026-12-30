@@ -155,6 +155,27 @@ const vendorSchema = new mongoose.Schema(
     gpsLocationUrl: {
       type: String, // Google Maps URL
     },
+    location: {
+      type: {
+        type: String,
+        enum: ["Point"],
+        default: "Point",
+      },
+      coordinates: {
+        type: [Number],
+        default: undefined,
+        validate: {
+          validator: function (coordinates) {
+            if (!coordinates) return true;
+            return coordinates.length === 2 &&
+              coordinates[0] >= -180 && coordinates[0] <= 180 &&
+              coordinates[1] >= -90 && coordinates[1] <= 90 &&
+              !(coordinates[0] === 0 && coordinates[1] === 0);
+          },
+          message: "location.coordinates must be [longitude, latitude] within valid ranges",
+        },
+      },
+    },
 
     slug: {
       type: String,
@@ -523,6 +544,8 @@ const vendorSchema = new mongoose.Schema(
   },
   { timestamps: true },
 );
+
+vendorSchema.index({ location: "2dsphere" });
 
 vendorSchema.pre("validate", function () {
   if (!this.slug && this.businessName) {

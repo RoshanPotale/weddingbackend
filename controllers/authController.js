@@ -13,6 +13,44 @@ const demoLoginOtps = new Map();
 const DEMO_LOGIN_OTP = '123456';
 const LOGIN_OTP_TTL_MS = 5 * 60 * 1000;
 
+const parseGeoLocation = (value) => {
+  if (value === undefined) return { unchanged: true };
+  if (value === null || value === '' || value === 'null') return { location: null };
+
+  let parsed = value;
+  if (typeof parsed === 'string') {
+    try {
+      parsed = JSON.parse(parsed);
+    } catch {
+      return { error: 'location must be valid GeoJSON or [longitude, latitude] coordinates' };
+    }
+  }
+
+  const coordinates = parsed?.coordinates || parsed;
+  if (!Array.isArray(coordinates) || coordinates.length !== 2) {
+    return { error: 'location.coordinates must contain exactly longitude and latitude' };
+  }
+
+  const longitude = Number(coordinates[0]);
+  const latitude = Number(coordinates[1]);
+  if (!Number.isFinite(longitude) || !Number.isFinite(latitude)) {
+    return { error: 'Longitude and latitude must be valid numbers' };
+  }
+  if (longitude < -180 || longitude > 180 || latitude < -90 || latitude > 90) {
+    return { error: 'Latitude must be between -90 and 90; longitude must be between -180 and 180' };
+  }
+  if (longitude === 0 && latitude === 0) {
+    return { error: 'Invalid placeholder coordinates [0, 0]' };
+  }
+
+  return {
+    location: {
+      type: 'Point',
+      coordinates: [longitude, latitude],
+    },
+  };
+};
+
 const normalizeRegistrationAddress = (body) => {
   const requiredFields = ['addressLine', 'village', 'city', 'district', 'state', 'country', 'pincode'];
   const address = {};
@@ -253,11 +291,22 @@ exports.vendorRegister = async (req, res) => {
     businessName, ownerName, email, password, phone, whatsapp, 
     category, subCategory, 
     experience, teamSize, description, pricingRange, perPlateCharge,
+    gpsLocationUrl,
     aadhaarDocumentId, panDocumentId, gstDocumentId,
     instagram, facebook, youtube, linkedin, twitter, packages
   } = req.body;
   
   try {
+    const registrationLocation = req.body.location !== undefined
+      ? req.body.location
+      : (req.body.latitude !== undefined && req.body.longitude !== undefined
+        ? [req.body.longitude, req.body.latitude]
+        : undefined);
+    const parsedLocation = parseGeoLocation(registrationLocation);
+    if (parsedLocation.error) {
+      return res.status(400).json({ message: parsedLocation.error });
+    }
+
     const validatedAddress = await validateRegistrationAddress(req.body);
     if (validatedAddress.error) {
       return res.status(validatedAddress.status || 400).json({ message: validatedAddress.error });
@@ -419,6 +468,8 @@ exports.vendorRegister = async (req, res) => {
       youtube,
       linkedin,
       twitter,
+      gpsLocationUrl,
+      ...(parsedLocation.location ? { location: parsedLocation.location } : {}),
       ...documentData,
       role: 'vendor',
       status: 'pending', // Will be approved by admin
